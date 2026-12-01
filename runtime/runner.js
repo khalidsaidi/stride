@@ -150,8 +150,10 @@ export function questions(p, { box, read, show, unshow, saved = {}, onChange, on
     }
     const step = steps[at];
     const q = step.question;
-    // The boxes this answer goes into: those the program names outright, else those this run wrote from it.
-    const into = p.linksOf.get(step.key) ?? (links ?? []).filter((l) => l.key === step.key);
+    // Follow this run's destinations first. Static links can contain only a later copy of an answer when a
+    // helper names its original field dynamically. Keep them as a fallback when this run has no destination.
+    const reached = (links ?? []).filter((l) => l.key === step.key);
+    const into = reached.length ? reached : p.linksOf.get(step.key) ?? [];
     if (into.length) show(p.boxes[(into.find((l) => l.direct) ?? into[0]).box].name);
     else unshow?.();
     body.append(el("p", { className: "where", textContent: text("Question {n} of {total}", { n: at + 1, total: steps.length }) }), el("h2", { textContent: word(step.key, "prompt", step.printed) }));

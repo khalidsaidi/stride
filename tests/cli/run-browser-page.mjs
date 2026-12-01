@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tinyPdf } from "../fixtures/tiny-pdf.mjs";
+import { widgetsPdf } from "../fixtures/widgets-pdf.mjs";
 
 // In a child: each scenario starts `stride run`, opens the page in a headless Chromium, does its steps, and says
 // what the page, its console and its boxes held.
@@ -55,6 +56,13 @@ for (const sc of JSON.parse(scenarios)) {
     if (st.next) { await page.click("aside.questions .nav .next"); await page.waitForTimeout(200); continue; }
     if (st.back) { await page.click("aside.questions .nav button.quiet"); await page.waitForTimeout(200); continue; }
     if (st.panel) { await page.waitForTimeout(300); out.seen.push(await page.textContent("aside.questions")); continue; }
+    if (st.readyField) { await page.waitForSelector('input[name="' + st.readyField + '"]'); continue; }
+    if (st.destination) {
+      await page.waitForTimeout(300);
+      out.seen.push(await page.locator(".asked").evaluateAll(nodes => nodes.map(node =>
+        (node.matches("input, textarea, select") ? node : node.querySelector("input, textarea, select"))?.name)));
+      continue;
+    }
     if (st.page) { await page.waitForTimeout(300); out.seen.push(await page.textContent("body")); continue; }
     if (st.download) {
       await page.waitForTimeout(300);
@@ -101,6 +109,17 @@ export function test() {
     program("checked", 'ask n: number "Full name" check n >= 18 "Must be at least 18"\nfill "name" = n\n');
     program("swapped", 'ask who: string "Full name"\nfill "name" = who\n');
     program("stable", 'ask n: number "Full name"\nprint("same")\nif n == 0 {\n  fail("zero")\n}\nfill "name" = n\n');
+    // A helper writes the original field; its returned record is also copied later. Static links only see
+    // that later copy. The panel must follow this run's original destination, including before any answer.
+    program("copied", `record person { name: string }
+function ask_name(target: string) -> person {
+  ask name: string "Full name"
+  fill target = name
+  return new person { name: name }
+}
+let p = ask_name("name") as "person"
+fill "month" = p.name
+`, widgetsPdf());
     for (const n of ["constant", "faulty"]) execFileSync("node", [cli, "compile", `${n}.stride`, "-q"], { cwd: dir });
     // The compiled ones alone with their PDFs.
     mkdirSync(join(dir, "shared"));
@@ -125,6 +144,7 @@ export function test() {
       { name: "a stable print", file: "stable.stride", steps: [{ text: "1" }, { text: "0" }, { text: "2" }, { text: "0" }] },
       { name: "a changing print", file: "prints.stride", steps: [{ text: "Ada" }, { text: "Bo" }] },
       { name: "prefixed", file: "prefixed.stride", steps: [{ download: "pdf" }] },
+      { name: "original before copy", file: "copied.stride", steps: [{ readyField: "name" }, { next: true }, { back: true }, { destination: true }, { text: "AB" }, { destination: true }, { next: true }, { back: true }, { destination: true }, { download: "pdf" }] },
     ];
     const r = spawnSync("node", ["--input-type=module", "-e", CHILD, cli, dir, pathToFileURL(join(repo, "node_modules/playwright-core/index.mjs")).href, pathToFileURL(join(repo, "node_modules/pdfjs-dist/legacy/build/pdf.mjs")).href, shell, JSON.stringify(scenarios)], { encoding: "utf8", timeout: 300_000 });
     let got;
@@ -144,6 +164,9 @@ export function test() {
     // stride.boxes() names each box as the program writes it, the `fields` prefix taken off, as the terminal does.
     const prefixedTerminal = JSON.parse(stride(["run", "prefixed.stride", "--terminal", "--json"]).stdout).boxes;
     want("stride.boxes() names the boxes as the terminal does", JSON.stringify(got.prefixed.pdf) === JSON.stringify(prefixedTerminal) && prefixedTerminal.name === "Ada", { browser: got.prefixed.pdf, terminal: prefixedTerminal });
+    const copied = got["original before copy"];
+    want("a helper's question shows the original field, not its later copy, before answering and after Back", copied.seen.length === 3 && copied.seen.every(names => JSON.stringify(names) === '["name"]'), copied);
+    want("both the original and its later copy still receive the answer", copied.pdf?.name === "AB" && copied.pdf?.month === "AB", copied);
     const answered = got["default faults, answered"];
     want("a question whose default faults, answered: the PDF holds 10 / 2", answered.pdf?.name === "5", answered);
     const mended = got["default faults, kept then mended"];
